@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ADS-B Live Map</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+  #map { position: absolute; inset: 0 300px 0 0; }
+  #side { position: absolute; top: 0; right: 0; bottom: 0; width: 300px; overflow-y: auto;
+          background: #111; color: #ddd; font-size: 13px; }
+  #side header { padding: 10px; background: #222; display: flex; gap: 6px; align-items: center; }
+  #side input { flex: 1; background: #000; color: #ddd; border: 1px solid #444; padding: 4px; }
+  #status { padding: 6px 10px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 4px 8px; text-align: left; border-bottom: 1px solid #222; }
+  tr:hover { background: #223; cursor: pointer; }
+  .plane { font-size: 22px; line-height: 22px; color: #d33; text-shadow: 0 0 2px #fff; }
+  .lbl { background: rgba(255,255,255,.85); border: 1px solid #888; border-radius: 3px;
+         padding: 1px 4px; font: 11px monospace; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="side">
+  <header><input id="url" value="ws://127.0.0.1:8765"><button id="go">Connect</button></header>
+  <div id="status">disconnected</div>
+  <table><thead><tr><th>Callsign</th><th>Alt ft</th><th>Kt</th><th>Hdg</th></tr></thead>
+    <tbody id="list"></tbody></table>
+</div>
+<script>
+const map = L.map('map').setView([47.908, -122.105], 10);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+  { maxZoom: 18, attribution: '&copy; OpenStreetMap' }).addTo(map);
+
+const planes = {};   // icao -> {data, marker, trail}
+let ws, centered = false;
+
+function icon(hdg) {
+  return L.divIcon({ className: '', iconSize: [22, 22], iconAnchor: [11, 11],
+    html: `<div class="plane" style="transform:rotate(${(hdg ?? 0) - 45}deg)">✈</div>` });
+}
+function label(d) {
+  return `<b>${d.callsign || d.icao}</b><br>${d.altitude != null ? d.altitude + ' ft' : '—'}`;
+}
+
+function update(d) {
+  const p = planes[d.icao] ??= { data: {} };
+  Object.assign(p.data, d);
+  const a = p.data;
+  if (a.lat != null && a.lon != null) {
+    const ll = [a.lat, a.lon];
+    if (!p.marker) {
+      p.marker = L.marker(ll, { icon: icon(a.heading) }).addTo(map)
+        .bindTooltip(label(a), { permanent: true, direction: 'right', className: 'lbl', offset: [10, 0] });
+      p.trail = L.polyline([ll], { color: '#d33', weight: 2, opacity: .6 }).addTo(map);
+      if (!centered) { map.setView(ll, 8); centered = true; }
+    } else {
+      p.marker.setLatLng(ll).setIcon(icon(a.heading));
+      p.marker.setTooltipContent(label(a));
+      p.trail.addLatLng(ll);
+      const pts = p.trail.getLatLngs(); if (pts.length > 200) p.trail.setLatLngs(pts.slice(-200));
+    }
+  }
+}
+function remove(icao) {
+  const p = planes[icao]; if (!p) return;
+  p.marker?.remove(); p.trail?.remove(); delete planes[icao];
+}
+
+function renderList() {
+  const rows = Object.values(planes).map(p => p.data)
+    .sort((a, b) => (b.altitude ?? -1) - (a.altitude ?? -1))
+    .map(a => `<tr data-icao="${a.icao}"><td>${a.callsign || a.icao}</td><td>${a.altitude ?? ''}</td>
+      <td>${a.speed ?? ''}</td><td>${a.heading ?? ''}</td></tr>`).join('');
+  document.getElementById('list').innerHTML = rows;
+  document.getElementById('status').textContent =
+    `${ws?.readyState === 1 ? 'connected' : 'disconnected'} · ${Object.keys(planes).length} aircraft`;
+}
+document.getElementById('list').onclick = e => {
+  const p = planes[e.target.closest('tr')?.dataset.icao];
+  if (p?.marker) map.setView(p.marker.getLatLng(), Math.max(map.getZoom(), 10));
+};
+
+function connect() {
+  ws?.close();
+  ws = new WebSocket(document.getElementById('url').value);
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'snapshot') m.aircraft.forEach(update);
+    else if (m.type === 'aircraft') update(m);
+    else if (m.type === 'remove') remove(m.icao);
+  };
+  ws.onclose = () => setTimeout(() => { if (ws.readyState === 3) connect(); }, 3000);
+}
+document.getElementById('go').onclick = connect;
+// drop aircraft locally if we stop hearing them
+setInterval(() => {
+  const now = Date.now() / 1000;
+  for (const [k, p] of Object.entries(planes)) if (now - (p.data.seen ?? now) > 90) remove(k);
+  renderList();
+}, 1000);
+connect();
+</script>
+</body>
+</html>

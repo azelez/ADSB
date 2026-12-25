@@ -1,0 +1,19 @@
+# Ignore everything by default...
+/*
+!/.gitignore
+
+# ...then allow source and documentation
+!/README.md
+!/*.md
+!/LICENSE*
+!/decoder/
+!/viewer/
+
+# Within allowed folders, still skip generated/local files
+__pycache__/
+*.py[cod]
+*.log
+*.bin
+*.iq
+.DS_Store
+.env
